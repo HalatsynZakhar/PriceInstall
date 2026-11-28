@@ -113,6 +113,7 @@ class CatalogProduct:
     wholesale_prices: tuple[dict[str, Any], ...]
     price_mono: Decimal | None = None
     raw_price_levels: tuple[dict[str, Any], ...] = ()
+    display_in_showcase: bool = True
 
 
 @dataclass(frozen=True)
@@ -918,11 +919,14 @@ class CatalogIndex:
                 if level.get("level_id") == mono_price_level_id:
                     price_mono = decimal_or_none(level.get("price"))
                     break
+            raw_showcase = raw.get("display_in_showcase", 1)
+            display_in_showcase = str(raw_showcase).strip().lower() in {"1", "true", "yes"}
             products.append(CatalogProduct(
                 article, normalize(raw.get("article_for_display")), decimal_or_none(raw.get("price")), decimal_or_none(raw.get("price_old")),
                 tuple(item for item in wholesale if isinstance(item, dict)) if isinstance(wholesale, list) else (),
                 price_mono=price_mono,
                 raw_price_levels=raw_price_levels,
+                display_in_showcase=display_in_showcase,
             ))
         return cls(products)
 
@@ -990,6 +994,7 @@ def plan_prices(
     normalize_articles: bool = False,
     mappings: ArticleMappings | None = None,
     mono_price_level_id: int | None = None,
+    skip_hidden: bool = True,
 ) -> list[PricePlan]:
     grouped: dict[str, PriceRow] = {}
     grouped_products: dict[str, CatalogProduct] = {}
@@ -1017,6 +1022,18 @@ def plan_prices(
     plans = errors
     for article, row in grouped.items():
         product = grouped_products[article]
+        if skip_hidden and not product.display_in_showcase:
+            plans.append(
+                PricePlan(
+                    article,
+                    product.display_article or article,
+                    {},
+                    (row,),
+                    error="Товар прихований на вітрині (display_in_showcase=0) — встановлення ціни пропущено.",
+                    catalog_product=product,
+                )
+            )
+            continue
         current = product.price
         old = product.price_old
         has_current = row.current.value is not None or row.current_percent_of_old is not None or row.move_old_to_current
@@ -1173,7 +1190,7 @@ class HoroshopClient:
     def export_catalog(self) -> list[dict[str, Any]]:
         offset, products = 0, []
         while True:
-            response = self._post("/api/catalog/export/", {"token": self.token(), "offset": offset, "limit": DEFAULT_EXPORT_LIMIT, "includedParams": ["article_for_display", "price", "price_old", "wholesale_prices", "price_levels"]})
+            response = self._post("/api/catalog/export/", {"token": self.token(), "offset": offset, "limit": DEFAULT_EXPORT_LIMIT, "includedParams": ["article_for_display", "price", "price_old", "wholesale_prices", "price_levels", "display_in_showcase"]})
             nested = response.get("response")
             page = nested.get("products") if isinstance(nested, dict) else response.get("products")
             if not isinstance(page, list): raise HoroshopPricesError("Експорт каталогу не містить товарів.")

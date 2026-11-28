@@ -170,9 +170,9 @@ def with_report_excel(result: dict[str, Any], plans: list[PricePlan], filename: 
     return result
 
 
-def preview_rows(rows: list[PriceRow], credentials: Credentials, normalize_articles: bool, mappings: ArticleMappings) -> dict[str, Any]:
+def preview_rows(rows: list[PriceRow], credentials: Credentials, normalize_articles: bool, mappings: ArticleMappings, skip_hidden: bool = True) -> dict[str, Any]:
     catalog, _, mono_level_id = catalog_for(credentials)
-    plans = plan_prices(rows, catalog, get_settings(), normalize_articles, mappings, mono_price_level_id=mono_level_id)
+    plans = plan_prices(rows, catalog, get_settings(), normalize_articles, mappings, mono_price_level_id=mono_level_id, skip_hidden=skip_hidden)
     items = [serialise(plan) for plan in plans]
     failures = [(plan, "Помилка", item["message"]) for plan, item in zip(plans, items) if not plan.ready]
     ready_plans = [plan for plan in plans if plan.ready]
@@ -182,9 +182,9 @@ def preview_rows(rows: list[PriceRow], credentials: Credentials, normalize_artic
     return result
 
 
-def execute_rows(rows: list[PriceRow], credentials: Credentials, normalize_articles: bool = True, mappings: ArticleMappings | None = None) -> dict[str, Any]:
+def execute_rows(rows: list[PriceRow], credentials: Credentials, normalize_articles: bool = True, mappings: ArticleMappings | None = None, skip_hidden: bool = True) -> dict[str, Any]:
     catalog, client, mono_level_id = catalog_for(credentials)
-    plans = plan_prices(rows, catalog, get_settings(), normalize_articles, mappings or ArticleMappings.empty(), mono_price_level_id=mono_level_id)
+    plans = plan_prices(rows, catalog, get_settings(), normalize_articles, mappings or ArticleMappings.empty(), mono_price_level_id=mono_level_id, skip_hidden=skip_hidden)
     payload = [plan.payload for plan in plans if plan.ready]
     api_results: dict[str, tuple[bool, str]] = {}
     for start in range(0, len(payload), get_settings().batch_size):
@@ -243,7 +243,7 @@ async def uploaded_mappings(form: Any) -> ArticleMappings | None:
     return await asyncio.to_thread(parse_article_mappings, mapping_contents)
 
 
-async def uploaded_rows(request: Request) -> tuple[list[PriceRow], Credentials, bool, ArticleMappings]:
+async def uploaded_rows(request: Request) -> tuple[list[PriceRow], Credentials, bool, ArticleMappings, bool]:
     form = await request.form()
     uploaded = form.get("file")
     if uploaded is None or not hasattr(uploaded, "read"):
@@ -257,7 +257,7 @@ async def uploaded_rows(request: Request) -> tuple[list[PriceRow], Credentials, 
     additional_mappings = await uploaded_mappings(form)
     if additional_mappings is not None:
         mappings = await asyncio.to_thread(add_to_stored_mappings, additional_mappings)
-    return parse_excel_prices(contents), credentials_from(dict(form)), parse_bool(form.get("normalize_articles"), True), mappings
+    return parse_excel_prices(contents), credentials_from(dict(form)), parse_bool(form.get("normalize_articles"), True), mappings, parse_bool(form.get("skip_hidden"), True)
 
 
 app = FastAPI(title="Ціни Хорошоп", dependencies=[Depends(verify_auth)])
@@ -353,8 +353,8 @@ async def upload_mappings(request: Request) -> dict[str, int]:
 @app.post("/api/preview")
 async def preview(request: Request) -> dict[str, Any]:
     try:
-        rows, credentials, normalize_articles, mappings = await uploaded_rows(request)
-        return await asyncio.to_thread(preview_rows, rows, credentials, normalize_articles, mappings)
+        rows, credentials, normalize_articles, mappings, skip_hidden = await uploaded_rows(request)
+        return await asyncio.to_thread(preview_rows, rows, credentials, normalize_articles, mappings, skip_hidden)
     except (HoroshopPricesError, ValueError) as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
 
@@ -362,8 +362,8 @@ async def preview(request: Request) -> dict[str, Any]:
 @app.post("/api/import")
 async def import_prices(request: Request) -> dict[str, Any]:
     try:
-        rows, credentials, normalize_articles, mappings = await uploaded_rows(request)
-        return await asyncio.to_thread(execute_rows, rows, credentials, normalize_articles, mappings)
+        rows, credentials, normalize_articles, mappings, skip_hidden = await uploaded_rows(request)
+        return await asyncio.to_thread(execute_rows, rows, credentials, normalize_articles, mappings, skip_hidden)
     except (HoroshopPricesError, ValueError) as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
 
@@ -404,7 +404,7 @@ async def one_price(request: Request) -> dict[str, Any]:
             normalize(data.get("article")), current, percent, old, False, False, wholesale, 1,
             mono=mono, move_current_to_mono=move_to_mono, move_old_to_mono=move_old_to_mono,
         )
-        return await asyncio.to_thread(execute_rows, [row], credentials_from(data), parse_bool(data.get("normalize_articles"), True), stored_mappings())
+        return await asyncio.to_thread(execute_rows, [row], credentials_from(data), parse_bool(data.get("normalize_articles"), True), stored_mappings(), parse_bool(data.get("skip_hidden"), True))
     except (HoroshopPricesError, ValueError) as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
 
