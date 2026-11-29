@@ -1187,7 +1187,23 @@ class HoroshopClient:
                     pass
         return self.settings.mono_price_level_id
 
-    def export_catalog(self) -> list[dict[str, Any]]:
+    def export_catalog(self, force_refresh: bool = False) -> list[dict[str, Any]]:
+        try:
+            from exporthub_bridge import ExportHubBridge, ExportHubUnavailableError
+            bridge = ExportHubBridge(client_name="PriceInstall", hub_url="http://10.10.100.3:8111", enabled=True)
+            try:
+                prods, _meta = bridge.fetch_catalog(
+                    export_type="light",
+                    max_age_seconds=None if force_refresh else 3600,
+                    force=force_refresh,
+                    fields=["article", "article_for_display", "price", "price_old", "wholesale_prices", "price_levels", "display_in_showcase"],
+                    trigger="manual" if force_refresh else "auto",
+                )
+                return [item for item in prods if isinstance(item, dict)]
+            except ExportHubUnavailableError as exc:
+                bridge.notify_fallback(reason=str(exc), export_type="light")
+        except ImportError:
+            pass
         offset, products = 0, []
         while True:
             response = self._post("/api/catalog/export/", {"token": self.token(), "offset": offset, "limit": DEFAULT_EXPORT_LIMIT, "includedParams": ["article_for_display", "price", "price_old", "wholesale_prices", "price_levels", "display_in_showcase"]})
