@@ -65,9 +65,14 @@ function Write-Log {
     }
     Write-Output $Line
 
-    if ((Test-Path $activeLog) -and (Get-Item $activeLog).Length -gt 2MB) {
-        Get-Content -LiteralPath $activeLog -Tail 1000 |
-            Set-Content -LiteralPath $activeLog -Encoding UTF8
+    try {
+        if ((Test-Path $activeLog) -and (Get-Item $activeLog).Length -gt 2MB) {
+            $timestamp = Get-Date -Format "yyyyMMdd_HHmmss_fff"
+            Move-Item -LiteralPath $activeLog -Destination "$activeLog.$timestamp"
+        }
+    }
+    catch {
+        Write-Warning "Could not rotate the supervisor log: $($_.Exception.Message)"
     }
 }
 
