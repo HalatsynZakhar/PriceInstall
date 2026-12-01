@@ -40,6 +40,25 @@ class HoroshopPricesTests(unittest.TestCase):
             {"article":"REAL-2","article_for_display":"Display-2","price":1100,"price_old":1100,"wholesale_prices":[]},
         ])
 
+    def test_legacy_excel_cluster_with_repeated_model_and_detached_colours(self):
+        members = ("M42", "M42 Red", "M42-M42-Red", "M42 Blue", "M42-M42-Blue", "red", "OTHER")
+        rules = ArticleMappings({key: members for key in members})
+        self.assertEqual(set(rules.rule_targets("M42")), set(members[:5]))
+        self.assertEqual(rules.rule_targets("M42 Red"), ("M42 Red", "M42-M42-Red"))
+        self.assertEqual(rules.rule_targets("red"), ())
+        self.assertEqual(rules.rule_targets("OTHER"), ("OTHER",))
+
+    def test_group_rules_preserve_variant_scope_across_excel(self):
+        rules = ArticleMappings({
+            "MODEL42": ("MODEL42", "BLUE42", "GREEN42"),
+            "BLUE42": ("BLUE42", "MODEL42"),
+            "GREEN42": ("GREEN42", "MODEL42"),
+        })
+        restored = parse_article_mappings(build_mappings_excel(rules))
+        self.assertEqual(restored.entries, rules.entries)
+        self.assertEqual(restored.rule_targets("model42"), ("model42", "BLUE42", "GREEN42"))
+        self.assertEqual(restored.rule_targets("BLUE42"), ("BLUE42",))
+
     def test_sale_price_disables_wholesale_price_above_it(self):
         row = PriceRow("Display-1", FieldChange(Decimal("750")), None, FieldChange(), False, False, (), 2)
         plan = plan_prices([row], self.catalog(), self.settings())[0]
