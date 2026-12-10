@@ -40,6 +40,22 @@ class HoroshopPricesTests(unittest.TestCase):
             {"article":"REAL-2","article_for_display":"Display-2","price":1100,"price_old":1100,"wholesale_prices":[]},
         ])
 
+    def test_wholesale_excel_prices_and_restored_tiers_are_floored(self):
+        catalog = CatalogIndex.from_raw([{
+            "article": "REAL-1", "price": "90.05", "price_old": "100.05",
+            "wholesale_prices": [{"minimal_threshold": 20, "price": "70.999"}],
+        }])
+        workbook = self.excel(["Артикул", "Поточна ціна (грн)", "Опт 1 (грн)"], [["REAL-1", "90,05", "89,999"]])
+        plan = plan_prices(parse_excel_prices(workbook), catalog, self.settings())[0]
+        self.assertTrue(plan.ready, plan.error)
+        self.assertEqual(plan.payload["price"], 90.05)
+        self.assertEqual(plan.payload["wholesale_prices"], [
+            {"minimal_threshold": 2, "price": 89},
+            {"minimal_threshold": 5, "price": 85},
+            {"minimal_threshold": 10, "price": 75},
+            {"minimal_threshold": 20, "price": 70},
+        ])
+
     def test_legacy_excel_cluster_with_repeated_model_and_detached_colours(self):
         members = ("M42", "M42 Red", "M42-M42-Red", "M42 Blue", "M42-M42-Blue", "red", "OTHER")
         rules = ArticleMappings({key: members for key in members})

@@ -385,7 +385,7 @@ async def one_price(request: Request) -> dict[str, Any]:
             percent = None
             delete = False
         else:
-            value = None if delete else (parse_decimal(raw_value) if raw_value else None)
+            value = parse_decimal(raw_value, whole=price_type.startswith("wholesale_")) if raw_value and not delete else None
             percent = parse_decimal(raw_percent, "Відсоток від РРЦ") if raw_percent else None
             if percent is not None and not Decimal("1") <= percent <= Decimal("100"):
                 raise ValueError("Відсоток від РРЦ має бути від 1 до 100.")

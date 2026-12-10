@@ -165,15 +165,21 @@ def endpoint_url(domain: str, endpoint: str) -> str:
     return urljoin(f"{domain.rstrip('/')}/", endpoint.lstrip("/"))
 
 
-def parse_decimal(value: Any, field: str = "ціна", allow_zero: bool = False) -> Decimal:
+def parse_decimal(value: Any, field: str = "ціна", allow_zero: bool = False, *, whole: bool = False) -> Decimal:
     text = normalize(value).replace(" ", "").replace(",", ".")
     try:
         number = Decimal(text)
     except (InvalidOperation, ValueError) as error:
         raise ValueError(f"{field} має бути числом, більшим за нуль.") from error
-    if number < 0 or (number == 0 and not allow_zero):
+    if not number.is_finite() or number < 0:
         raise ValueError(f"{field} має бути більшим за нуль.")
-    return number.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    if whole:
+        number = number.to_integral_value(rounding=ROUND_DOWN)
+    if number == 0 and not allow_zero:
+        if whole:
+            raise ValueError(f"{field} має бути не менше 1 грн після округлення.")
+        raise ValueError(f"{field} має бути більшим за нуль.")
+    return number if whole else number.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
 def parse_threshold(value: Any) -> int | None:
@@ -399,13 +405,13 @@ def header_key(value: Any) -> str:
     return " ".join(normalize(value).casefold().split())
 
 
-def parse_change(value: Any, label: str) -> FieldChange:
+def parse_change(value: Any, label: str, *, whole: bool = False) -> FieldChange:
     text = normalize(value)
     if not text:
         return FieldChange()
     if text.casefold() in DELETE_MARKERS:
         return FieldChange(delete=True)
-    return FieldChange(value=parse_decimal(text, label))
+    return FieldChange(value=parse_decimal(text, label, whole=whole))
 
 
 def parse_yes(value: Any, label: str) -> bool:
@@ -503,7 +509,7 @@ def parse_excel_prices(data: bytes) -> list[PriceRow]:
                     raise ValueError("не поєднуйте ціну МОНО та «РРЦ в МОНО (Так)» в одному рядку.")
                 wholesale: list[WholesaleChange] = []
                 for tier in range(1, 6):
-                    change = parse_change(cell(row, mapping, f"wholesale_{tier}"), f"Опт {tier}")
+                    change = parse_change(cell(row, mapping, f"wholesale_{tier}"), f"Опт {tier}", whole=True)
                     threshold = parse_threshold(cell(row, mapping, f"threshold_{tier}"))
                     if threshold is not None and not change.specified:
                         raise ValueError(f"для Опт {tier} задано кількість без ціни або команди «Видалити».")
@@ -1082,7 +1088,7 @@ def wholesale_entries(existing: tuple[dict[str, Any], ...]) -> dict[int, Decimal
     for item in existing:
         try:
             threshold = int(item.get("minimal_threshold"))
-            price = parse_decimal(item.get("price"))
+            price = parse_decimal(item.get("price"), allow_zero=True, whole=True)
         except (TypeError, ValueError):
             continue
         entries[threshold] = price
@@ -1196,7 +1202,9 @@ def plan_prices(
         if recalculate_wholesale:
             for rule in settings.wholesale_rules:
                 if rule.tier <= 3:
-                    wholesale[rule.minimal_threshold] = (old * (Decimal("100") - rule.discount_percent) / Decimal("100")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                    wholesale[rule.minimal_threshold] = (
+                        old * (Decimal("100") - rule.discount_percent) / Decimal("100")
+                    ).to_integral_value(rounding=ROUND_DOWN)
             warnings.append("Опт 1-3 розраховано від РРЦ за правилами за замовчуванням.")
         for wholesale_change in row.wholesale:
             tier = wholesale_change.tier
@@ -1211,8 +1219,17 @@ def plan_prices(
                 wholesale.pop(threshold, None)
                 warnings.append(f"Видалено Опт {tier} від {threshold} шт.")
             else:
-                wholesale[threshold] = wholesale_change.change.value  # type: ignore[index]
+                try:
+                    wholesale[threshold] = parse_decimal(wholesale_change.change.value, f"Опт {tier}", whole=True)
+                except ValueError as error:
+                    plans.append(PricePlan(article, product.display_article or article, {}, (row,), error=str(error)))
+                    break
         else:
+            below_minimum = [threshold for threshold, value in wholesale.items() if value < 1]
+            for threshold in below_minimum:
+                del wholesale[threshold]
+            if below_minimum:
+                warnings.append("Вимкнено оптові рівні з ціною менше 1 грн після округлення: " + ", ".join(map(str, sorted(below_minimum))) + ".")
             invalid = [threshold for threshold, value in wholesale.items() if current is not None and value >= current]
             for threshold in invalid:
                 del wholesale[threshold]
@@ -1222,7 +1239,7 @@ def plan_prices(
             if has_current: payload["price"] = float(current)
             if has_old: payload["price_old"] = float(old) if old else 0
             if has_current or direct_wholesale or recalculate_wholesale:
-                payload["wholesale_prices"] = [{"minimal_threshold": threshold, "price": float(value)} for threshold, value in sorted(wholesale.items())]
+                payload["wholesale_prices"] = [{"minimal_threshold": threshold, "price": int(value)} for threshold, value in sorted(wholesale.items())]
             if has_mono:
                 mono_level_id = mono_price_level_id if mono_price_level_id is not None else settings.mono_price_level_id
                 existing_other_levels = [
